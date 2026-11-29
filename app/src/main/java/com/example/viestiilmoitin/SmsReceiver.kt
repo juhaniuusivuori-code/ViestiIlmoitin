@@ -19,8 +19,10 @@ class SmsReceiver : BroadcastReceiver() {
             }
 
             val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+            val kasitellytLahettajat = mutableSetOf<String>()
             for (sms in messages) {
                 val lahettajaNumero = sms.displayOriginatingAddress ?: continue
+                if (!kasitellytLahettajat.add(lahettajaNumero)) continue
                 val nimi = etsiYhteystiedonNimi(context, lahettajaNumero)
 
                 val prefix = prefs.getString("prefix", "VIESTI TULI ") ?: ""

@@ -20,6 +20,11 @@ import java.util.Locale
 
 class AlertService : Service(), TextToSpeech.OnInitListener {
 
+    companion object {
+        @Volatile
+        var isRunning: Boolean = false
+    }
+
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
     private var viestiTeksti: String = ""
@@ -29,12 +34,12 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
     private var onTekstiviesti: Boolean = false
     private var ttsYrityksia = 0
     private var lopetusOdottaa = false
-    private var alkuperainenHalytysAani: Int? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         tts = TextToSpeech(this, this)
         luoIlmoitusKanava()
     }
@@ -65,8 +70,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
         lahettaja = intent?.getStringExtra("SENDER") ?: ""
         onTekstiviesti = intent?.getBooleanExtra("IS_SMS", false) ?: false
 
-        // Odotetaan 2,3 sekuntia (1 - 1,5 s lisäviive), jotta puhelimen oma viestiääni ("pling")
-        // ehtii soida loppuun ennen kuin puhe alkaa
+        // Odotetaan 2,3 sekuntia, jotta puhelimen oma viestiääni ("pling") ehtii soida loppuun
         handler.postDelayed({ puhuLujallaAanella() }, 2300L)
 
         return Service.START_NOT_STICKY
@@ -87,7 +91,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
         // Jos puhesyntetisaattori ei ole vielä valmis, yritetään uudelleen hetken päästä
         if (!isTtsReady) {
             ttsYrityksia++
-            if (ttsYrityksia <= 10) {
+            if (ttsYrityksia <= 12) {
                 handler.postDelayed({ puhuLujallaAanella() }, 500)
             } else {
                 lopetaHalytys()
@@ -95,26 +99,30 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
+        // Skaalataan vain tämän sovelluksen puheääni KEY_PARAM_VOLUME-arvolla (0.1 - 1.0).
+        // Emme koske lainkaan järjestelmän äänikanavien voimakkuuteen (ei setStreamVolume-kutsua),
+        // joten puhelimen tai muiden sovellusten äänenvoimakkuus ei koskaan nouse itsekseen.
         val volumePercent = (prefs.getInt("volume_percent", 100).coerceIn(10, 100)) / 100f
-
-        // Käytetään erillistä STREAM_ALARM-kanavaa eikä kosketa lainkaan STREAM_MUSIC-kanavaan,
-        // jotta muiden sovellusten (esim. TikTok, YouTube, radio) äänenvoimakkuus ei muutu.
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (alkuperainenHalytysAani == null) {
-                alkuperainenHalytysAani = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-            }
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            val targetVol = (maxVol * volumePercent).toInt().coerceIn(1, maxVol)
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
-        } catch (e: Exception) {
-        }
-
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumePercent)
         }
-        tts?.speak(viestiTeksti, TextToSpeech.QUEUE_FLUSH, params, "ALERT_ID")
+
+        val result = tts?.speak(viestiTeksti, TextToSpeech.QUEUE_FLUSH, params, "ALERT_ID")
+        if (result == TextToSpeech.ERROR) {
+            // Jos TTS-yhteys katkesi taustalla, alustetaan se uudelleen ja yritetään kerran uudestaan
+            isTtsReady = false
+            try {
+                tts?.shutdown()
+            } catch (e: Exception) {
+            }
+            tts = TextToSpeech(this, this)
+            ttsYrityksia++
+            if (ttsYrityksia <= 12) {
+                handler.postDelayed({ puhuLujallaAanella() }, 600)
+                return
+            }
+        }
 
         if (repeatsLeft > 0) {
             repeatsLeft--
@@ -123,16 +131,6 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             // Viimeinen kuulutus: odotetaan että puhe ehtii loppua ennen palvelun sulkemista
             lopetusOdottaa = true
             handler.postDelayed({ lopetaHalytys() }, 20000)
-        }
-    }
-
-    private fun palautaAlkuperainenHalytysAani() {
-        val palautettava = alkuperainenHalytysAani ?: return
-        alkuperainenHalytysAani = null
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, palautettava, 0)
-        } catch (e: Exception) {
         }
     }
 
@@ -168,12 +166,12 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun lopetaHalytys() {
+        isRunning = false
         handler.removeCallbacksAndMessages(null)
         try {
             tts?.stop()
         } catch (e: Exception) {
         }
-        palautaAlkuperainenHalytysAani()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } else {
@@ -203,20 +201,14 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    handler.post {
-                        palautaAlkuperainenHalytysAani()
-                        if (lopetusOdottaa) {
-                            lopetaHalytys()
-                        }
+                    if (lopetusOdottaa) {
+                        handler.post { lopetaHalytys() }
                     }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    handler.post {
-                        palautaAlkuperainenHalytysAani()
-                        if (lopetusOdottaa) {
-                            lopetaHalytys()
-                        }
+                    if (lopetusOdottaa) {
+                        handler.post { lopetaHalytys() }
                     }
                 }
             })
@@ -225,7 +217,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        palautaAlkuperainenHalytysAani()
+        isRunning = false
         tts?.shutdown()
         super.onDestroy()
     }

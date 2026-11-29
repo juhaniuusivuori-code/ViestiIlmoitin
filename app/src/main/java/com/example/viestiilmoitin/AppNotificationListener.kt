@@ -11,8 +11,11 @@ import androidx.core.content.ContextCompat
 
 class AppNotificationListener : NotificationListenerService() {
 
+    private var lastWhatsAppKey = ""
     private var lastWhatsAppTime = 0L
+    private var lastMessengerKey = ""
     private var lastMessengerTime = 0L
+    private var lastEmailKey = ""
     private var lastEmailTime = 0L
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -20,19 +23,19 @@ class AppNotificationListener : NotificationListenerService() {
         if (sbn == null) return
 
         val pkg = sbn.packageName ?: return
-        val notification = sbn?.notification ?: return
+        val notification = sbn.notification ?: return
 
         // 1. Ohitetaan taustatoiminnot (kuten puhelut, lataukset) ja ryhmäkoonnit
         if (notification.flags and Notification.FLAG_ONGOING_EVENT != 0) return
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
 
-        // 2. Ohitetaan hiljaiset ilmoitukset (tapahtuu kun sovellus on auki ruudulla ja kirjoitellaan livenä)
+        // 2. Ohitetaan vain täysin piilotetut/minimaaliset ilmoitukset (IMPORTANCE_MIN / IMPORTANCE_NONE).
+        // IMPORTANCE_LOW päästetään läpi, koska sovellukset käyttävät sitä usein jatkoviesteissä tai hiljaisemmissa kanavissa.
         val ranking = Ranking()
         if (currentRanking != null && currentRanking.getRanking(sbn.key, ranking)) {
-            if (ranking.importance < NotificationManager.IMPORTANCE_DEFAULT &&
+            if (ranking.importance < NotificationManager.IMPORTANCE_LOW &&
                 ranking.importance != NotificationManager.IMPORTANCE_UNSPECIFIED
             ) {
-                // Sovellus on parhaillaan auki ruudulla ja viesti näkyy livenä -> ei huudeta
                 return
             }
         }
@@ -51,16 +54,15 @@ class AppNotificationListener : NotificationListenerService() {
         // 1. WHATSAPP
         if (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
             if (!prefs.getBoolean("enabled_whatsapp", true)) return
-            if (currentTime - lastWhatsAppTime > 3000) {
-                lastWhatsAppTime = currentTime
-                val baseText = prefs.getString("whatsapp_text", "WHATSUP VIESTI") ?: "WHATSUP VIESTI"
-                val lahettaja = etsiViestinLahettaja(notification)
+            val baseText = prefs.getString("whatsapp_text", "WHATSUP VIESTI") ?: "WHATSUP VIESTI"
+            val lahettaja = etsiViestinLahettaja(notification)
+            val ehdokas = if (lahettaja.isNotEmpty()) "$baseText $lahettaja".trim() else baseText
+            val msgKey = "${sbn.key}|$ehdokas"
 
-                kuulutusTeksti = if (lahettaja.isNotEmpty()) {
-                    "$baseText $lahettaja".trim()
-                } else {
-                    baseText
-                }
+            if (msgKey != lastWhatsAppKey || currentTime - lastWhatsAppTime > 1500) {
+                lastWhatsAppKey = msgKey
+                lastWhatsAppTime = currentTime
+                kuulutusTeksti = ehdokas
                 logiNimi = if (lahettaja.isNotEmpty()) lahettaja else "Tuntematon"
                 sovelluksenNimi = "WhatsApp"
             }
@@ -68,16 +70,15 @@ class AppNotificationListener : NotificationListenerService() {
         // 2. MESSENGER
         else if (pkg == "com.facebook.orca" || pkg == "com.facebook.mlite") {
             if (!prefs.getBoolean("enabled_messenger", true)) return
-            if (currentTime - lastMessengerTime > 3000) {
-                lastMessengerTime = currentTime
-                val baseText = prefs.getString("messenger_text", "MESSENGER VIESTI") ?: "MESSENGER VIESTI"
-                val lahettaja = etsiViestinLahettaja(notification)
+            val baseText = prefs.getString("messenger_text", "MESSENGER VIESTI") ?: "MESSENGER VIESTI"
+            val lahettaja = etsiViestinLahettaja(notification)
+            val ehdokas = if (lahettaja.isNotEmpty()) "$baseText $lahettaja".trim() else baseText
+            val msgKey = "${sbn.key}|$ehdokas"
 
-                kuulutusTeksti = if (lahettaja.isNotEmpty()) {
-                    "$baseText $lahettaja".trim()
-                } else {
-                    baseText
-                }
+            if (msgKey != lastMessengerKey || currentTime - lastMessengerTime > 1500) {
+                lastMessengerKey = msgKey
+                lastMessengerTime = currentTime
+                kuulutusTeksti = ehdokas
                 logiNimi = if (lahettaja.isNotEmpty()) lahettaja else "Tuntematon"
                 sovelluksenNimi = "Messenger"
             }
@@ -85,16 +86,15 @@ class AppNotificationListener : NotificationListenerService() {
         // 3. SÄHKÖPOSTI (Gmail, Outlook, Samsung Mail, Proton, Yahoo jne.)
         else if (onkoSahkoposti(pkg, notification)) {
             if (!prefs.getBoolean("enabled_email", true)) return
-            if (currentTime - lastEmailTime > 3000) {
-                lastEmailTime = currentTime
-                val emailPrefix = prefs.getString("email_text", "SÄHKÖPOSTI") ?: "SÄHKÖPOSTI"
-                val lahettaja = etsiSahkopostinLahettaja(notification)
+            val emailPrefix = prefs.getString("email_text", "SÄHKÖPOSTI") ?: "SÄHKÖPOSTI"
+            val lahettaja = etsiSahkopostinLahettaja(notification)
+            val ehdokas = if (lahettaja.isNotEmpty()) "$emailPrefix $lahettaja".trim() else emailPrefix
+            val msgKey = "${sbn.key}|$ehdokas"
 
-                kuulutusTeksti = if (lahettaja.isNotEmpty()) {
-                    "$emailPrefix $lahettaja".trim()
-                } else {
-                    emailPrefix
-                }
+            if (msgKey != lastEmailKey || currentTime - lastEmailTime > 1500) {
+                lastEmailKey = msgKey
+                lastEmailTime = currentTime
+                kuulutusTeksti = ehdokas
                 logiNimi = if (lahettaja.isNotEmpty()) lahettaja else "Tuntematon"
                 sovelluksenNimi = "Sähköposti"
             }
@@ -118,10 +118,19 @@ class AppNotificationListener : NotificationListenerService() {
         }
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        super.onNotificationRemoved(sbn)
+    override fun onNotificationRemoved(sbn: StatusBarNotification?, rankingMap: RankingMap?, reason: Int) {
+        super.onNotificationRemoved(sbn, rankingMap, reason)
+        if (!AlertService.isRunning) return
+
+        // Lopetetaan toistohälytys vain, jos käyttäjä oikeasti avasi tai pyyhkäisi ilmoituksen pois.
+        // Jos sovellus itse päivitti/korvasi ilmoituksen (REASON_APP_CANCEL ym.), ei katkaista kuulutusta.
+        val kayttajaKuittasi = reason == REASON_CLICK ||
+            reason == REASON_CANCEL ||
+            reason == REASON_CANCEL_ALL
+        if (!kayttajaKuittasi) return
+
         val pkg = sbn?.packageName ?: return
-        val notification = sbn?.notification
+        val notification = sbn.notification
         val onViestiSovellus = pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" ||
             pkg == "com.facebook.orca" || pkg == "com.facebook.mlite" ||
             (notification != null && onkoSahkoposti(pkg, notification))

@@ -72,7 +72,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 tvVolumeLabel.text = "ÄÄNENVOIMAKKUUS: $p %"
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                val p = (seekBar?.progress ?: 100).coerceAtLeast(10)
+                getSharedPreferences("Asetukset", Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt("volume_percent", p)
+                    .apply()
+            }
         })
 
         btnNotificationPermission.setOnClickListener {
@@ -207,37 +213,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs.apply()
     }
 
-    private var alkuperainenHalytysAani: Int? = null
-
     private fun soitaTestiAani() {
         val volPercent = (seekBarVolume.progress.coerceIn(10, 100)) / 100f
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (alkuperainenHalytysAani == null) {
-                alkuperainenHalytysAani = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-            }
-            val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            val targetVolume = (maxVolume * volPercent).toInt().coerceIn(1, maxVolume)
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVolume, 0)
-        } catch (e: Exception) {
-        }
-
         val testiLause = "${editPrefix.text} Pekka Virtanen. ${editWhatsApp.text} Peksu. ${editMessenger.text} Matti Meikäläinen. ${editEmail.text} Liisa.".trim()
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volPercent)
         }
         tts?.speak(testiLause, TextToSpeech.QUEUE_FLUSH, params, "TEST_ID")
-    }
-
-    private fun palautaAlkuperainenHalytysAani() {
-        val palautettava = alkuperainenHalytysAani ?: return
-        alkuperainenHalytysAani = null
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, palautettava, 0)
-        } catch (e: Exception) {
-        }
     }
 
     private fun pyydaLuvat() {
@@ -261,21 +244,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) {
-                    masterSwitchHandler.post { palautaAlkuperainenHalytysAani() }
-                }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    masterSwitchHandler.post { palautaAlkuperainenHalytysAani() }
-                }
-            })
         }
     }
 
     override fun onDestroy() {
-        palautaAlkuperainenHalytysAani()
         tts?.shutdown()
         super.onDestroy()
     }
