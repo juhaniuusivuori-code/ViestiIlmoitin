@@ -105,6 +105,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         paivitaIlmoitusLuvanTila()
         val isEnabled = getSharedPreferences("Asetukset", Context.MODE_PRIVATE).getBoolean("app_enabled", true)
         paivitaPaaKytkinNakyma(isEnabled)
+        if (!AlertService.isRunning) {
+            palautaAlkuperainenHalytysAani()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -213,14 +216,46 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         prefs.apply()
     }
 
+    private val testiPalautusRunnable = Runnable { palautaAlkuperainenHalytysAani() }
+
     private fun soitaTestiAani() {
         val volPercent = (seekBarVolume.progress.coerceIn(10, 100)) / 100f
+        val prefs = getSharedPreferences("Asetukset", Context.MODE_PRIVATE)
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (prefs.getInt("saved_alarm_vol", -1) == -1) {
+                val nykyinen = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+                prefs.edit().putInt("saved_alarm_vol", nykyinen).apply()
+            }
+            val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val targetVolume = (maxVolume * volPercent).toInt().coerceIn(1, maxVolume)
+            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVolume, 0)
+        } catch (e: Exception) {
+        }
+
+        masterSwitchHandler.removeCallbacks(testiPalautusRunnable)
+        masterSwitchHandler.postDelayed(testiPalautusRunnable, 15000L)
+
         val testiLause = "${editPrefix.text} Pekka Virtanen. ${editWhatsApp.text} Peksu. ${editMessenger.text} Matti Meikäläinen. ${editEmail.text} Liisa.".trim()
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volPercent)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         tts?.speak(testiLause, TextToSpeech.QUEUE_FLUSH, params, "TEST_ID")
+    }
+
+    private fun palautaAlkuperainenHalytysAani() {
+        masterSwitchHandler.removeCallbacks(testiPalautusRunnable)
+        try {
+            val prefs = getSharedPreferences("Asetukset", Context.MODE_PRIVATE)
+            val palautettava = prefs.getInt("saved_alarm_vol", -1)
+            if (palautettava != -1) {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, palautettava, 0)
+                prefs.edit().putInt("saved_alarm_vol", -1).apply()
+            }
+        } catch (e: Exception) {
+        }
     }
 
     private fun pyydaLuvat() {
@@ -244,10 +279,24 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    masterSwitchHandler.post { palautaAlkuperainenHalytysAani() }
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    masterSwitchHandler.post { palautaAlkuperainenHalytysAani() }
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    masterSwitchHandler.post { palautaAlkuperainenHalytysAani() }
+                }
+            })
         }
     }
 
     override fun onDestroy() {
+        palautaAlkuperainenHalytysAani()
         tts?.shutdown()
         super.onDestroy()
     }

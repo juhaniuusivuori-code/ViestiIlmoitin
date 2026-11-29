@@ -23,6 +23,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
     companion object {
         @Volatile
         var isRunning: Boolean = false
+        private const val PREF_SAVED_ALARM_VOL = "saved_alarm_vol"
     }
 
     private var tts: TextToSpeech? = null
@@ -36,6 +37,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
     private var lopetusOdottaa = false
 
     private val handler = Handler(Looper.getMainLooper())
+    private val palautusRunnable = Runnable { palautaAlkuperainenHalytysAani() }
 
     override fun onCreate() {
         super.onCreate()
@@ -99,18 +101,32 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Skaalataan vain tämän sovelluksen puheääni KEY_PARAM_VOLUME-arvolla (0.1 - 1.0).
-        // Emme koske lainkaan järjestelmän äänikanavien voimakkuuteen (ei setStreamVolume-kutsua),
-        // joten puhelimen tai muiden sovellusten äänenvoimakkuus ei koskaan nouse itsekseen.
+        // Käytetään vain erillistä STREAM_ALARM-kanavaa (ei kosketa media-/TikTok-ääneen).
+        // Tallennetaan puhelimen alkuperäinen hälytysääni talteen ennen nostoa ja palautetaan se heti puheen jälkeen.
         val volumePercent = (prefs.getInt("volume_percent", 100).coerceIn(10, 100)) / 100f
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (prefs.getInt(PREF_SAVED_ALARM_VOL, -1) == -1) {
+                val nykyinen = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+                prefs.edit().putInt(PREF_SAVED_ALARM_VOL, nykyinen).apply()
+            }
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val targetVol = (maxVol * volumePercent).toInt().coerceIn(1, maxVol)
+            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
+        } catch (e: Exception) {
+        }
+
+        // Varmistetaan aikakatkaisulla, että alkuperäinen ääni palautuu aina viimeistään 12 s kuluttua
+        handler.removeCallbacks(palautusRunnable)
+        handler.postDelayed(palautusRunnable, 12000L)
+
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumePercent)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
 
         val result = tts?.speak(viestiTeksti, TextToSpeech.QUEUE_FLUSH, params, "ALERT_ID")
         if (result == TextToSpeech.ERROR) {
-            // Jos TTS-yhteys katkesi taustalla, alustetaan se uudelleen ja yritetään kerran uudestaan
             isTtsReady = false
             try {
                 tts?.shutdown()
@@ -134,9 +150,21 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun palautaAlkuperainenHalytysAani() {
+        handler.removeCallbacks(palautusRunnable)
+        try {
+            val prefs = getSharedPreferences("Asetukset", Context.MODE_PRIVATE)
+            val palautettava = prefs.getInt(PREF_SAVED_ALARM_VOL, -1)
+            if (palautettava != -1) {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, palautettava, 0)
+                prefs.edit().putInt(PREF_SAVED_ALARM_VOL, -1).apply()
+            }
+        } catch (e: Exception) {
+        }
+    }
+
     private fun onkoViestiLuettu(): Boolean {
-        // Sovellusten (WhatsApp, Messenger, Sähköposti) ilmoitukset kuittaantuvat
-        // kun käyttäjä avaa viestin tai pyyhkii sen pois (onNotificationRemoved)
         if (!onTekstiviesti) {
             return false
         }
@@ -172,6 +200,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             tts?.stop()
         } catch (e: Exception) {
         }
+        palautaAlkuperainenHalytysAani()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } else {
@@ -201,14 +230,25 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    if (lopetusOdottaa) {
-                        handler.post { lopetaHalytys() }
+                    handler.post {
+                        palautaAlkuperainenHalytysAani()
+                        if (lopetusOdottaa) {
+                            lopetaHalytys()
+                        }
+                    }
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    handler.post {
+                        palautaAlkuperainenHalytysAani()
                     }
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    if (lopetusOdottaa) {
-                        handler.post { lopetaHalytys() }
+                    handler.post {
+                        palautaAlkuperainenHalytysAani()
+                        if (lopetusOdottaa) {
+                            lopetaHalytys()
+                        }
                     }
                 }
             })
@@ -218,6 +258,7 @@ class AlertService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         isRunning = false
+        palautaAlkuperainenHalytysAani()
         tts?.shutdown()
         super.onDestroy()
     }
