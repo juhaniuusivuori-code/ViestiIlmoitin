@@ -54,6 +54,7 @@ class AppNotificationListener : NotificationListenerService() {
         // 1. WHATSAPP
         if (pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b") {
             if (!prefs.getBoolean("enabled_whatsapp", true)) return
+            if (onkoJarjestelmaTaiTarkistusIlmoitus(notification)) return
             val baseText = prefs.getString("whatsapp_text", "WHATSUP VIESTI") ?: "WHATSUP VIESTI"
             val lahettaja = etsiViestinLahettaja(notification)
             val ehdokas = if (lahettaja.isNotEmpty()) "$baseText $lahettaja".trim() else baseText
@@ -70,6 +71,7 @@ class AppNotificationListener : NotificationListenerService() {
         // 2. MESSENGER
         else if (pkg == "com.facebook.orca" || pkg == "com.facebook.mlite") {
             if (!prefs.getBoolean("enabled_messenger", true)) return
+            if (onkoJarjestelmaTaiTarkistusIlmoitus(notification)) return
             val baseText = prefs.getString("messenger_text", "MESSENGER VIESTI") ?: "MESSENGER VIESTI"
             val lahettaja = etsiViestinLahettaja(notification)
             val ehdokas = if (lahettaja.isNotEmpty()) "$baseText $lahettaja".trim() else baseText
@@ -154,7 +156,12 @@ class AppNotificationListener : NotificationListenerService() {
             else -> title
         }
 
-        return siistiLahettajanNimi(candidate)
+        val siistitty = siistiLahettajanNimi(candidate)
+        val lower = siistitty.lowercase()
+        if (lower == "messenger" || lower == "facebook messenger" || lower == "whatsapp" || lower == "whatsapp business") {
+            return ""
+        }
+        return siistitty
     }
 
     private fun etsiSahkopostinLahettaja(notification: Notification): String {
@@ -190,6 +197,57 @@ class AppNotificationListener : NotificationListenerService() {
         }
 
         return siistiLahettajanNimi(candidate)
+    }
+
+    private fun onkoJarjestelmaTaiTarkistusIlmoitus(notification: Notification): Boolean {
+        val cat = notification.category
+        if (cat == Notification.CATEGORY_SERVICE ||
+            cat == Notification.CATEGORY_PROGRESS ||
+            cat == Notification.CATEGORY_STATUS ||
+            cat == Notification.CATEGORY_SYSTEM
+        ) {
+            return true
+        }
+
+        val extras = notification.extras ?: return true
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.lowercase() ?: ""
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.lowercase() ?: ""
+        val bigText = extras.getCharSequence("android.bigText")?.toString()?.trim()?.lowercase() ?: ""
+        val combinedText = "$text $bigText".trim()
+
+        if (title.isEmpty() && combinedText.isEmpty()) return true
+
+        val tarkistusSanat = listOf(
+            "tarkistetaan uusia viestejä",
+            "tarkistetaan viestejä",
+            "tarkistetaan",
+            "checking for new messages",
+            "checking for messages",
+            "odotetaan viestejä",
+            "waiting for new messages",
+            "synkronoidaan",
+            "syncing",
+            "yhdistetään",
+            "connecting",
+            "varmuuskopio",
+            "backup",
+            "keskusteluikkuna",
+            "chat head"
+        )
+        if (tarkistusSanat.any { combinedText.contains(it) || title.contains(it) }) {
+            return true
+        }
+
+        // Jos otsikko on pelkästään sovelluksen oma nimi ("Messenger" / "WhatsApp") ilman oikeaa viestisisältöä
+        val onSovelluksenOmaNimi = title == "messenger" ||
+            title == "facebook messenger" ||
+            title == "whatsapp" ||
+            title == "whatsapp business"
+        if (onSovelluksenOmaNimi && combinedText.isEmpty()) {
+            return true
+        }
+
+        return false
     }
 
     private fun onkoYleisOtsikko(text: String): Boolean {
